@@ -88,13 +88,21 @@ Object.assign(PetSprite.prototype, {
     }
     // 记录按下时的指针屏幕坐标与宠物窗口位置：增量全部用 screenX/Y 算——屏幕坐标与窗口位置无关，
     // 不受窗口逐帧移动影响（window.screenX 会滞后/缓存）；物理像素 ÷scale 进 CSS 系。
+    const downX = toLocal(e.screenX);
+    const downY = toLocal(e.screenY);
     this.dragState = {
       active: true,
       dragging: false,
-      sx: toLocal(e.screenX),
-      sy: toLocal(e.screenY),
+      sx: downX,
+      sy: downY,
       petX: this.pos.x,
       petY: this.pos.y,
+      // 指针在宠物盒内的抓取偏移（CSS）：跨屏换缩放时按它把指针钉在同一身体部位
+      grabDX: downX - VIEW.x - this.pos.x,
+      grabDY: downY - VIEW.y - this.pos.y,
+      // 最近一次指针事件的原始屏幕坐标：换缩放后重算拖拽目标用
+      pointerX: e.screenX,
+      pointerY: e.screenY,
     };
     // 拖拽信号：主进程兜底通道按光标与窗口矩形判定，而窗口比身体大一圈；拖拽中宠物滞后于光标，
     // 光标可能出窗 → 翻回穿透 → 收不到 pointermove/pointerup。这里上报「我正在用输入」。
@@ -109,6 +117,8 @@ Object.assign(PetSprite.prototype, {
   onPointerMove(e) {
     const d = this.dragState;
     if (!d.active) return;
+    d.pointerX = e.screenX;
+    d.pointerY = e.screenY;
     // 阈值判定用屏幕坐标增量（clientX 会随窗口移动变化，屏幕坐标稳定）；÷scale 进 CSS 系
     const dx = toLocal(e.screenX) - d.sx;
     const dy = toLocal(e.screenY) - d.sy;
@@ -228,6 +238,44 @@ Object.assign(PetSprite.prototype, {
         }
       }
     }
+  },
+
+  /**
+   * 整窗缩放切换后，把拖拽状态里缓存的坐标换算到新 CSS 系。
+   * 拖拽外的状态（飞行/位置跟随）由各自驱动在下一帧按缩放比换算。
+   *
+   * @param oldScale - 切换前的 CONFIG.scale。
+   * @param newScale - 切换后的 CONFIG.scale。
+   */
+  onWindowScaleChanged(oldScale, newScale) {
+    const ratio = oldScale / newScale;
+    // 落位去重键是 CSS 坐标；物理窗口尺寸变了，必须重新上报一次 setBounds
+    this._lastFitKey = null;
+    const d = this.dragState;
+    if (!d || !d.active) {
+      if (this.inputRegionElements) this.syncInputRegions();
+      return;
+    }
+    // 按下时的指针绝对 CSS 坐标按物理位置不变换算（screenX/Y 是物理像素）
+    d.sx = (d.sx * oldScale) / newScale;
+    d.sy = (d.sy * oldScale) / newScale;
+    // 抓取偏移是 CSS 长度（宠物 CSS 尺寸不随整窗缩放变化），换屏后保持同一抓取点
+    d.petX = d.sx - VIEW.x - d.grabDX;
+    d.petY = d.sy - VIEW.y - d.grabDY;
+    d.anchorX *= ratio;
+    d.anchorY *= ratio;
+    for (const point of this.dragTrail) {
+      point.x *= ratio;
+      point.y *= ratio;
+    }
+    this.dragVel.vx *= ratio;
+    this.dragVel.vy *= ratio;
+    if (Number.isFinite(d.pointerX) && Number.isFinite(d.pointerY)) {
+      const dx = toLocal(d.pointerX) - d.sx;
+      const dy = toLocal(d.pointerY) - d.sy;
+      this.dragTarget = { x: d.petX + dx, y: d.petY + dy };
+    }
+    if (this.inputRegionElements) this.syncInputRegions();
   },
 
   /**

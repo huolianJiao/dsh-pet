@@ -56,12 +56,14 @@ function loadSprite(manual: boolean): {
   sprite: Sprite;
   view: ViewRect;
   setPrimary(width: number): void;
+  scaleView(scale: number): void;
 } {
   const view: ViewRect = { x: 0, y: 0, w: 3840, h: AREA_HEIGHT };
   const left: Area = { x: 0, y: 0, width: 1920, height: AREA_HEIGHT };
   const context: Record<string, unknown> = {
     navigator: { platform: 'Win32', userAgent: 'test' },
     BASE: '',
+    CONFIG: { scale: 1 },
     VIEW: view,
     AREAS: [left, { ...left, x: left.width }],
     PRIMARY_AREA: left,
@@ -91,7 +93,16 @@ function loadSprite(manual: boolean): {
     context.PRIMARY_AREA = area;
     view.w = width;
   };
-  return { sprite, view, setPrimary };
+  // 整窗缩放切换：同一块桌面物理尺寸不变，VIEW 与 AREAS 按新 scale 等比例缩小
+  const scaleView = (scale: number): void => {
+    (context.CONFIG as { scale: number }).scale = scale;
+    view.w = 3840 / scale;
+    view.h = AREA_HEIGHT / scale;
+    const area: Area = { x: 0, y: 0, width: 1920 / scale, height: AREA_HEIGHT / scale };
+    context.AREAS = [area, { ...area, x: area.width }];
+    context.PRIMARY_AREA = area;
+  };
+  return { sprite, view, setPrimary, scaleView };
 }
 
 test('切屏：角落模式按新主屏的角落与边距重算，不写自定义位置', () => {
@@ -132,4 +143,20 @@ test('切屏：自定义位置保留桌面坐标，越界才夹回可见区', ()
   sprite.relayout(wide);
   assert.deepEqual(sprite.pos, { x: 1919 - PET_SIZE / 2, y: 600 - PET_HEIGHT / 2 }, '超出新主屏后夹回右边缘');
   assert.notEqual(sprite.customPos, null, '自定义位置在会话内继续有效');
+});
+
+test('切屏并换缩放：自定义位置按新旧缩放比换算，物理中心不变', () => {
+  const { sprite, view, scaleView } = loadSprite(true);
+  const before = { ...view };
+  const beforeRx = sprite.customPos!.rx;
+  const beforeRy = sprite.customPos!.ry;
+  scaleView(2);
+  sprite.relayout(before, 1);
+  assert.equal(sprite.customPos!.rx, beforeRx, '自定义位置是外接矩形的比例，换缩放后不变');
+  assert.equal(sprite.customPos!.ry, beforeRy);
+  assert.deepEqual(
+    sprite.pos,
+    { x: 3000 / 2 - PET_SIZE / 2, y: 600 / 2 - PET_HEIGHT / 2 },
+    '中心物理坐标 (3000, 600) 在新缩放（CSS 坐标减半）下仍落回原处',
+  );
 });

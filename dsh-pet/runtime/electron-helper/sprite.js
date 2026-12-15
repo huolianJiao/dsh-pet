@@ -165,6 +165,10 @@ class PetSprite {
   }
 
   sendBounds(px, py) {
+    // 宠物中心进入缩放不同的显示器：先切换整窗缩放，再把中心换算到新 CSS 系（物理位置不变）
+    const center = this.fitDisplayScale(px + this.halfW, py + this.halfH);
+    px = center.x - this.halfW;
+    py = center.y - this.halfH;
     this.pos = { x: Math.round(px), y: Math.round(py) };
     // 窗口落位与上报：系统把窗口钳回工作区时，钳掉的量转成本体在窗口内的偏移（见 fitWindow）
     const fit = this.fitWindow();
@@ -237,11 +241,28 @@ class PetSprite {
    * 远程桌面接入会先给一块临时大屏再收窄，写下去就把「跟角落」变成「锁在右边缘」。
    * 自定义位置才按视口比例重算，保住世界坐标。
    */
-  relayout(prevView) {
+  relayout(prevView, prevScale) {
     this.space = null;
     // 几何变了：落位去重基准作废，下一帧必须真的重设一次窗口（与主进程 lastRequestedBounds 同一条规矩）
     this._lastFitKey = null;
-    if (this.dragState.active || this.throwRef !== null) return;
+    if (this.dragState.active) {
+      // 拖拽中不重排位置，但换缩放时当前位置与拖拽状态必须换到新 CSS 系，否则松手会瞬移
+      const from = prevView || VIEW;
+      const fromScale = prevView && Number(prevScale) > 0 ? Number(prevScale) : CONFIG.scale;
+      if (Math.abs(fromScale - CONFIG.scale) > 1e-9) {
+        const ratio = fromScale / CONFIG.scale;
+        const centerOld = { x: this.pos.x + this.halfW, y: this.pos.y + this.halfH };
+        const centerNew = {
+          x: (centerOld.x + from.x) * ratio - VIEW.x,
+          y: (centerOld.y + from.y) * ratio - VIEW.y,
+        };
+        this.pos = { x: Math.round(centerNew.x - this.halfW), y: Math.round(centerNew.y - this.halfH) };
+        this.onWindowScaleChanged(fromScale, CONFIG.scale);
+        this.sendBounds(this.pos.x, this.pos.y);
+      }
+      return;
+    }
+    if (this.throwRef !== null) return;
     this.stopMove();
     if (!this.pos) {
       // 还没摆过位（position() 首次调用前）：没有旧位置可守恒，直接按新几何定位
@@ -250,8 +271,16 @@ class PetSprite {
     }
     if (this.customPos) {
       const from = prevView || VIEW;
+      const fromScale = prevView && Number(prevScale) > 0 ? Number(prevScale) : CONFIG.scale;
+      const ratio = fromScale / CONFIG.scale;
       const centerOld = { x: this.pos.x + this.halfW, y: this.pos.y + this.halfH };
-      const center = S.rebaseCenter(centerOld, from, VIEW, AREAS);
+      // 先按缩放比换到新坐标系，再按视口原点平移（rebaseCenter 的平移量也同步乘这个比）
+      const center = S.rebaseCenter(
+        { x: centerOld.x * ratio, y: centerOld.y * ratio },
+        { x: from.x * ratio, y: from.y * ratio },
+        VIEW,
+        AREAS,
+      );
       this.customPos = { rx: center.x / VIEW.w, ry: center.y / VIEW.h };
     }
     this.position();

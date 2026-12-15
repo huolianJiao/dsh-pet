@@ -67,6 +67,8 @@ function createWindows({
   const lastPointerZone = new Map();
   /** 宠物间碰撞 broker 状态：petId -> { x, y, vx, vy, size, bottomPad } */
   const petStates = new Map();
+  /** win.id -> 该窗口当前生效的整窗缩放（渲染端跨屏时会经 IPC 改写） */
+  const windowScales = new Map();
   /** 冒烟期间暂停兜底泵：它按真实光标翻转，会干扰冒烟对渲染端通道的断言 */
   let pointerFallbackPaused = false;
   /** X 服务端不支持 SHAPE 扩展或连接不可用时置真，回退原生穿透逻辑 */
@@ -151,9 +153,34 @@ function createWindows({
     win.setIgnoreMouseEvents(ignore, { forward: true });
   }
 
-  /** 桌面几何：逐屏工作区、外接矩形、主屏下标；边界判定必须走 areas 的并集而不是 hull。 */
+  /**
+   * 桌面几何：逐屏工作区、外接矩形、主屏下标与逐屏窗口缩放。
+   * 边界判定必须走 areas 的并集而不是 hull；displayScales 与 areas 同序，渲染端据此在跨屏时换缩放。
+   */
   function deskGeometry() {
-    return buildDeskGeometry(screen.getAllDisplays(), screen.getPrimaryDisplay().id, process.platform);
+    const displays = screen.getAllDisplays();
+    const geo = buildDeskGeometry(displays, screen.getPrimaryDisplay().id, process.platform);
+    geo.displayScales = displays.map((display) => dpi.petScaleForDisplay(display));
+    return geo;
+  }
+
+  /**
+   * 设置窗口整窗缩放（页面缩放与渲染端 CONFIG.scale 同源）。
+   * 渲染端跨到缩放不同的显示器时会先调它，再按新缩放上报窗口矩形。
+   *
+   * @param win - 目标窗口。
+   * @param scale - 新的窗口缩放；非法值忽略。
+   */
+  function setWindowScale(win, scale) {
+    if (!win || win.isDestroyed()) return;
+    const value = Number(scale);
+    if (!(value > 0) || !Number.isFinite(value)) return;
+    const previous = windowScales.get(win.id);
+    windowScales.set(win.id, value);
+    win.webContents.setZoomFactor(value);
+    if (previous !== undefined && Math.abs(previous - value) > 1e-6) {
+      console.error('[dsh-pet-desktop-helper] window scale ' + previous + ' -> ' + value);
+    }
   }
 
   /** 桌面宠物列表（[{id,size,index}]）：宿主经 DSH_PET_PETS 透传；空数组表示明确不建窗。 */
@@ -319,6 +346,7 @@ function createWindows({
   /** 一只宠物一个窗口；返回窗口，泵与清理都在这里装好。 */
   function createPetWindow(pet, geo, scale) {
     const win = new BrowserWindow(windowOptions(petWindowSize(pet.size * scale), geo.hull));
+    windowScales.set(win.id, scale);
     win.setAlwaysOnTop(true, topmostLevel(process.platform));
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     // 被遮挡的窗口默认暂停渲染，表现成「消失」；关掉后台节流让它持续渲染
@@ -326,7 +354,8 @@ function createWindows({
     // 屏蔽 Electron 默认右键菜单：右键菜单由渲染端统一自绘，绝无双菜单
     win.webContents.on('context-menu', (event) => event.preventDefault());
     // 页面级缩放与渲染端 CONFIG.scale 同源；show:false 的窗口 zoomFactor 不生效，须加载后设置
-    win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(scale));
+    // 渲染端可能在加载完成前就跨屏换了缩放，这里取最新值，别拿建窗初始值盖回去
+    win.webContents.on('did-finish-load', () => setWindowScale(win, windowScales.get(win.id) ?? scale));
     setWindowIgnore(win, true);
     const resyncShape = () => syncWindowShape(win, { reset: true });
     const resyncAndTopmost = () => {
@@ -371,6 +400,7 @@ function createWindows({
       inputRegions.delete(win.id);
       offBodyMs.delete(win.id);
       lastPointerZone.delete(win.id);
+      windowScales.delete(win.id);
     });
     win.loadFile(path.join(helperDir, 'index.html'), { query: windowQuery(pet, geo, scale) }).catch((error) => {
       console.error(`[dsh-pet-desktop-helper] page load failed (${pet.id}):`, error);
@@ -396,6 +426,8 @@ function createWindows({
       topInsetRatio: String(geo.topInsetRatio),
       panels: JSON.stringify(geo.panels),
       primaryIndex: String(geo.primaryIndex),
+      // 逐屏窗口缩放（与 areas 同序）：宠物进入另一块缩放不同的屏时，渲染端据此换整窗缩放
+      displayScales: JSON.stringify(geo.displayScales || []),
       // 异缩放相邻屏之间的竖直接缝（屏幕坐标）：渲染端收掉面向接缝的余量，避免窗口骑缝
       // 导致 macOS/Windows 逐次翻转 backing scale（整窗瞬移，issue #403）
       scaleSeams: JSON.stringify(geo.scaleSeams || []),
@@ -440,6 +472,7 @@ function createWindows({
     create: createPetWindows,
     closeAll: closeAllPetWindows,
     geometry: deskGeometry,
+    setWindowScale,
     setWindowIgnore,
     syncWindowShape,
     updatePetState,

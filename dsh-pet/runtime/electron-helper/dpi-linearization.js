@@ -40,9 +40,10 @@ function resolveForcedScale(o = {}) {
 }
 
 /**
- * 渲染端的 CONFIG.scale = 宿主给的基准 × 物理像素补偿。
+ * 渲染端的 CONFIG.scale（同窗口 zoomFactor）= 宿主给的基准 × 目标显示器真实缩放 ÷ 强制缩放。
  *
- * 只有线性化确实生效且探测到真实主屏缩放时才补偿，否则等于基准（base 缺省/非法回落 1）。
+ * primaryScale 传的是宠物所在显示器的真实缩放（主屏、副屏都走这里）。只有线性化确实生效且
+ * 探测到真实缩放时才补偿，否则等于基准（base 缺省/非法回落 1）。
  */
 function resolvePetScale(o = {}) {
   const base = Number(o.baseScale ?? '1') || 1;

@@ -16,7 +16,9 @@
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
@@ -158,7 +160,11 @@ describe('源码守卫 —— main-dpi.js 只接线，规则住在 dpi-lineariza
   });
 
   test('renderer 侧页面缩放仍取自 petScale()（两端共用一个来源）', () => {
-    assert.ok(/setZoomFactor\(scale\)/.test(main), '窗口缩放必须来自 petScale()');
+    assert.ok(/setZoomFactor\(/.test(main), '窗口缩放必须落到 webContents.setZoomFactor');
+    assert.ok(
+      /setWindowScale\(win, windowScales\.get\(win\.id\)/.test(main),
+      '加载完成后必须应用最新的窗口缩放',
+    );
     assert.ok(/const scale = dpi\.petScale\(\)/.test(main), 'petScale() 必须在建窗前求值一次');
   });
 });
@@ -188,4 +194,55 @@ test('createDpi.dpiProbeArgs：透传主进程的 --ozone-platform 与 --no-sand
     '--ozone-platform=x11',
   ]);
   assert.deepEqual(probeArgs({}), []);
+});
+
+test('createDpi.petScaleForDisplay：逐屏真实缩放取自缓存，窗口缩放按目标屏计算', () => {
+  if (process.platform === 'darwin') return; // macOS 不启用线性化，逐屏缩放由系统原生处理
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-pet-dpi-scale-'));
+  const previousScale = process.env.DSH_PET_SCALE;
+  process.env.DSH_PET_SCALE = '1';
+  try {
+    writeFileSync(
+      join(dir, 'primary-scale.json'),
+      JSON.stringify({
+        scaleFactor: 1,
+        displays: [
+          { id: 1, scaleFactor: 1 },
+          { id: 2, scaleFactor: 2 },
+        ],
+      }),
+    );
+    const app = {
+      getPath: () => dir,
+      commandLine: {
+        hasSwitch: () => false,
+        getSwitchValue: () => '',
+        appendSwitch: () => {},
+      },
+    };
+    const screen = {
+      getPrimaryDisplay: () => ({ id: 1, scaleFactor: 1 }),
+      getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+    };
+    const { createDpi } = require(helper + 'main/dpi.js');
+    const dpi = createDpi({
+      app,
+      screen,
+      mainPath: '/m.js',
+      linuxPointer: null,
+      dpiProbe: false,
+      dpiMark: 'primary:',
+      dpiDisplaysMark: 'displays:',
+      forceDsf: undefined,
+    });
+    assert.equal(dpi.forcedScale, 1, '探测到主屏缩放后强制 DSF=1');
+    assert.equal(dpi.petScaleForDisplay({ id: 1, scaleFactor: 1 }), 1);
+    assert.equal(dpi.petScaleForDisplay({ id: 2, scaleFactor: 1 }), 2, '强缩放后 2× 屏的窗口缩放按真实值换算');
+    assert.equal(dpi.petScaleForDisplay({ id: 99, scaleFactor: 1 }), 1, '未知显示器先按主屏缩放兜底');
+    assert.equal(dpi.primaryScale, 1);
+  } finally {
+    if (previousScale === undefined) delete process.env.DSH_PET_SCALE;
+    else process.env.DSH_PET_SCALE = previousScale;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

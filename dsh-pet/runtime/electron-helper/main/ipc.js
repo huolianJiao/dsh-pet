@@ -74,6 +74,15 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
     }
   });
 
+  // 跨屏自适应：渲染端进入缩放不同的显示器后请求换整窗缩放，窗口尺寸由随后的 set-bounds 落定。
+  ipcMain.on('pet:set-window-scale', (event, scale) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return;
+    const value = Number(scale);
+    if (!(value > 0) || !Number.isFinite(value)) return;
+    petWindows.setWindowScale(win, value);
+  });
+
   // 碰撞结果转发：飞行方窗口检测到撞到 targetId → 把动量结果（目标新初速）转发给目标窗口
   ipcMain.on('pet:collide-result', (event, payload) => {
     const targetId = payload && typeof payload === 'object' ? String(payload.targetId || '') : '';

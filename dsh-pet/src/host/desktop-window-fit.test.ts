@@ -20,7 +20,7 @@ const AREA = { x: 0, y: 0, width: 1920, height: 1040 };
 /** 替身全局：让经典 script 里的 CONFIG / WORK_AREAS / S / PetSprite / window 都能解析到。 */
 const globals = globalThis as unknown as Record<string, unknown>;
 globals.PetSprite = function PetSprite() {};
-globals.CONFIG = { isWindowClampedToWorkArea: false };
+globals.CONFIG = { isWindowClampedToWorkArea: false, scale: 1 };
 globals.WORK_AREAS = [AREA];
 globals.S = { rectAtPoint, resolveRect, fitWindowInArea, MIN_REACHABLE_PX };
 // 完整面板（接缝钳制用）；缺省只有一块屏，接缝用例会按需覆盖
@@ -62,6 +62,11 @@ interface Sprite {
   /** 飞行中的实时状态；静止时为 null/undefined。 */
   throwState?: { vx: number; vy: number } | null;
   fitWindow(): WindowFit;
+  /** 中心进入缩放不同的屏时切整窗缩放并换算中心坐标。 */
+  fitDisplayScale(centerX: number, centerY: number): { x: number; y: number };
+  /** 缩放切换后换算拖拽状态；用例里装记录桩。 */
+  onWindowScaleChanged(oldScale: number, newScale: number): void;
+  _lastFitKey: string | null;
   reportWindow(fit: WindowFit): void;
   /** 本帧生效的左右余量（异缩放接缝会收掉面向接缝的一侧）。 */
   effectiveSideMargins(): { l: number; r: number };
@@ -284,6 +289,63 @@ describe('sprite/window-fit.js —— 异缩放接缝（issue #403）', () => {
         // 本用例只验「本体不跨缝时窗口也不跨缝」，这里不做断言。
       }
       assert.equal(fit.x + fit.offsetX, bodyX, `d=${d}：本体落点不受钳制影响`);
+    }
+  });
+});
+
+describe('sprite/window-fit.js —— 跨显示器缩放切换', () => {
+  /** 装上 fitDisplayScale 依赖的全局，返回调用记录与还原函数。 */
+  const stubScaleGlobals = (targetScale: number) => {
+    const cfg = globals.CONFIG as { scale: number };
+    const applied: unknown[] = [];
+    const changes: number[][] = [];
+    const previous = {
+      displayScaleAt: globals.displayScaleAt,
+      applyWindowScale: globals.applyWindowScale,
+      applyDeskGeometry: globals.applyDeskGeometry,
+      lastDeskGeometry: globals.LAST_DESK_GEOMETRY,
+    };
+    cfg.scale = 1;
+    globals.displayScaleAt = () => targetScale;
+    globals.applyWindowScale = (scale: number) => {
+      const value = Number(scale);
+      if (!(value > 0) || Math.abs(value - cfg.scale) <= 1e-9) return false;
+      cfg.scale = value;
+      return true;
+    };
+    globals.applyDeskGeometry = (geo: unknown) => (applied.push(geo), true);
+    globals.LAST_DESK_GEOMETRY = { marker: 'geo' };
+    return {
+      applied,
+      changes,
+      restore: () => {
+        cfg.scale = 1;
+        globals.displayScaleAt = previous.displayScaleAt;
+        globals.applyWindowScale = previous.applyWindowScale;
+        globals.applyDeskGeometry = previous.applyDeskGeometry;
+        globals.LAST_DESK_GEOMETRY = previous.lastDeskGeometry;
+      },
+    };
+  };
+
+  test('目标屏缩放不同：切 CONFIG.scale、用新 scale 重导几何、中心按旧/新缩放换算', () => {
+    const g = stubScaleGlobals(2);
+    try {
+      const sprite = makeSprite();
+      sprite.onWindowScaleChanged = function (this: Sprite, oldScale: number, newScale: number) {
+        this._lastFitKey = null;
+        g.changes.push([oldScale, newScale]);
+      };
+      const center = sprite.fitDisplayScale(300, 200);
+      assert.deepEqual(center, { x: 150, y: 100 }, '中心物理位置不变，CSS 坐标按 1/2 换算');
+      assert.equal((globals.CONFIG as { scale: number }).scale, 2);
+      assert.deepEqual(g.applied, [{ marker: 'geo' }], '几何必须按新 scale 重新导入');
+      assert.deepEqual(g.changes, [[1, 2]]);
+      assert.equal(sprite._lastFitKey, null, '物理窗口尺寸变了，下一次 sendBounds 必须重新上报');
+      const same = sprite.fitDisplayScale(300, 200);
+      assert.deepEqual(same, { x: 300, y: 200 }, '同缩放不再换算');
+    } finally {
+      g.restore();
     }
   });
 });

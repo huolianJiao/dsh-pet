@@ -30,6 +30,10 @@ contextBridge.exposeInMainWorld('petBridge', {
       marginT,
     });
   },
+  // 跨屏自适应：宠物进入缩放不同的显示器后，渲染端先把新缩放交给主进程（页面缩放与 CONFIG.scale 同源）。
+  setWindowScale(scale) {
+    ipcRenderer.send('pet:set-window-scale', Number(scale));
+  },
   // 点击穿透翻转：窗口默认整窗穿透，渲染端在光标进出身体命中区时上报。
   setInteractive(interactive) {
     ipcRenderer.send('pet:set-interactive', !!interactive);

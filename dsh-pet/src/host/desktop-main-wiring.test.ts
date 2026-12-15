@@ -17,7 +17,7 @@ const require = createRequire(import.meta.url);
 
 type IpcHandler = (event: { sender: unknown }, payload?: unknown) => void;
 type StubWin = {
-  loaded?: { file: string };
+  loaded?: { file: string; query?: Record<string, string> };
   visible: boolean;
   calls: { top: unknown[]; ignore: unknown[] };
   emit: (e: string) => void;
@@ -40,8 +40,8 @@ function createFakeElectron(created: StubWin[], ipc?: Map<string, IpcHandler>, l
       getNativeWindowHandle: () => Buffer.of(4, 0, 0x40, 0),
       setAlwaysOnTop: (flag: boolean, level?: string) => calls.top.push({ flag, level }),
       setIgnoreMouseEvents: (ignore: boolean, opts?: unknown) => calls.ignore.push({ ignore, opts }),
-      loadFile: async (file: string) => {
-        record.loaded = { file };
+      loadFile: async (file: string, options?: { query?: Record<string, string> }) => {
+        record.loaded = { file, query: options?.query };
       },
       isDestroyed: () => false,
       isVisible: () => win.visible,
@@ -146,6 +146,7 @@ test('给定一只宠物：主进程会建窗，并加载存在的 index.html', 
   assert.ok(loaded, '窗口必须调用 loadFile（否则窗口是空的）');
   assert.match(loaded.file, /index\.html$/, '加载的必须是渲染端页面');
   assert.ok(existsSync(loaded.file), '页面文件必须真实存在');
+  assert.ok(loaded.query?.displayScales, '首帧必须注入逐屏缩放，宠物一开始就在副屏时才不会按主屏倍数显示');
 });
 
 test('macOS 在首次建窗前关闭 AppKit 自动跨屏布局，其他平台不调用 macOS 偏好 API', async () => {

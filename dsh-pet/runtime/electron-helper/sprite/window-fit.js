@@ -61,6 +61,27 @@ Object.assign(PetSprite.prototype, {
   },
 
   /**
+   * 宠物中心进入缩放不同的显示器时，切换整窗缩放并把中心换算到新 CSS 系。
+   *
+   * 线性化后所有屏的坐标都是物理像素，整窗缩放由渲染端自己按所在屏的真实缩放决定；
+   * 几何里的 VIEW/AREAS 都按 CONFIG.scale 换算，所以切换缩放后必须重新导入几何。
+   * 中心按「旧缩放 ÷ 新缩放」缩放，保持宠物在屏幕上的物理位置不变（不会跨屏瞬移）。
+   *
+   * @param centerX - 宠物中心 x（视口相对 CSS，旧缩放）。
+   * @param centerY - 宠物中心 y（视口相对 CSS，旧缩放）。
+   * @returns 新缩放下仍在同一物理位置的中心（视口相对 CSS）。
+   */
+  fitDisplayScale(centerX, centerY) {
+    const target = displayScaleAt(centerX, centerY);
+    const oldScale = CONFIG.scale;
+    if (!applyWindowScale(target)) return { x: centerX, y: centerY };
+    applyDeskGeometry(LAST_DESK_GEOMETRY);
+    this.onWindowScaleChanged(oldScale, CONFIG.scale);
+    const ratio = oldScale / CONFIG.scale;
+    return { x: centerX * ratio, y: centerY * ratio };
+  },
+
+  /**
    * 算窗口落位并就地应用本体偏移；所有位移经 sendBounds 逐帧走到这里。
    *
    * @returns 窗口内容区（屏幕坐标系，CSS 像素）x/y/width/height 与本体在窗口内的偏移 offsetX/offsetY。

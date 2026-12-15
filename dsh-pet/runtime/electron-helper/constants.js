@@ -44,9 +44,31 @@ function parseScaleSeams(raw) {
   }
 }
 
+/**
+ * 解析逐屏窗口缩放列表：既接受 URL query 里的 JSON 字符串，也接受 pet:displays 推送的数组。
+ * 数量与显示器列表对不上时视为没有（维持当前缩放），避免换屏后下标错位。
+ *
+ * @param raw - JSON 字符串或数字数组。
+ * @param count - 本次几何里的显示器数量。
+ * @returns 与显示器同序的窗口缩放数组；缺失或非法时为空数组。
+ */
+function parseDisplayScales(raw, count) {
+  if (raw === null || raw === undefined || raw === '') return [];
+  let list;
+  try {
+    list = Array.isArray(raw) ? raw : JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(list) || list.length !== count) return [];
+  const scales = list.map(Number);
+  return scales.every((v) => Number.isFinite(v) && v > 0) ? scales : [];
+}
+
 // 坐标系约定：主进程对窗口 setZoomFactor(CONFIG.scale) 后，DOM 度量、事件坐标、桌面几何与全部
 // shared 组件同在 CSS 像素里；与主进程交换的物理像素只在 toScreen/toLocal 两处换算，
-// 其它地方一律不得乘除（几何导入的唯一入口是 applyDeskGeometry）。
+// 其它地方一律不得乘除（几何导入的唯一入口是 applyDeskGeometry）。窗口跨到缩放不同的显示器时
+// CONFIG.scale 会在运行期切换，几何必须用新 scale 重新导入（见 applyDeskGeometry）。
 function toScreen(v) {
   return v * CONFIG.scale;
 }
@@ -82,6 +104,12 @@ let WORK_AREAS = [];
 let PANELS = [];
 /** 主屏工作区（视口相对坐标）：角落定位与「回到初始位置」用它——外接矩形的角落可能落在空洞里 */
 let PRIMARY_AREA = null;
+/** 主屏在 AREAS/PANELS 里的下标：初始角落定位与首帧缩放都以它为准 */
+let PRIMARY_INDEX = 0;
+/** 逐显示器窗口缩放（与 AREAS/PANELS 同序）：空数组 = 不按屏适配（旧主进程或平台原生缩放） */
+let DISPLAY_SCALES = [];
+/** 最近一次原始几何（物理像素）：窗口缩放切换后按新 scale 再导入一次 */
+let LAST_DESK_GEOMETRY = null;
 
 /** 把主进程下发的桌面几何（{hull, areas, panels, primaryIndex}，屏幕坐标）挂到 VIEW / AREAS / PANELS。 */
 function applyDeskGeometry(geo) {
@@ -120,13 +148,47 @@ function applyDeskGeometry(geo) {
     -VIEW.x,
     -VIEW.y,
   );
+  // 逐屏缩放：窗口进入另一块屏时，整窗缩放换成该屏的值（详见 sprite.fitDisplayScale）
+  DISPLAY_SCALES = parseDisplayScales(geo && geo.displayScales, list.length);
   const pi = Number(geo.primaryIndex);
   PRIMARY_AREA = AREAS[Number.isInteger(pi) && pi >= 0 && pi < AREAS.length ? pi : 0];
+  PRIMARY_INDEX = Number.isInteger(pi) && pi >= 0 && pi < AREAS.length ? pi : 0;
   // 接缝随几何一起进视口相对坐标（÷scale 再减 VIEW 原点）：与 AREAS 同一套换算，
   // 否则热插拔后接缝会整体错位一个视口原点。
   CONFIG.scaleSeams = parseScaleSeams(geo && geo.scaleSeams !== undefined ? geo.scaleSeams : null)
     .map((sx) => toLocal(sx) - VIEW.x)
     .sort((p, q) => p - q);
+  LAST_DESK_GEOMETRY = geo;
+  return true;
+}
+
+/** 找出视口相对 CSS 点所在显示器下标；落在空洞或屏外时取最近的一块（-1 = 没有显示器）。 */
+function displayIndexAt(x, y) {
+  if (!PANELS.length) return -1;
+  const hit = S.indexAtPoint(PANELS, x, y);
+  return hit >= 0 ? hit : S.nearestIndex(PANELS, x, y);
+}
+
+/** 某点所在显示器对应的窗口缩放；没有逐屏数据或下标越界时维持当前缩放。 */
+function displayScaleAt(x, y) {
+  const index = displayIndexAt(x, y);
+  const scale = index >= 0 ? Number(DISPLAY_SCALES[index]) : 0;
+  return scale > 0 ? scale : CONFIG.scale;
+}
+
+/**
+ * 切换整窗缩放（页面缩放与渲染端 CONFIG.scale 同源），并通知主进程。
+ * 只改缩放不重算几何：调用方随后必须用新 scale 重新导入几何（applyDeskGeometry）。
+ *
+ * @param scale - 新的窗口缩放。
+ * @returns 是否真的切换了。
+ */
+function applyWindowScale(scale) {
+  const value = Number(scale);
+  if (!(value > 0) || Math.abs(value - CONFIG.scale) <= 1e-9) return false;
+  CONFIG.scale = value;
+  if (window.__dshPetDebug) window.__dshPetDebug.windowScale = value;
+  if (window.petBridge && window.petBridge.setWindowScale) window.petBridge.setWindowScale(value);
   return true;
 }
 
@@ -153,6 +215,8 @@ applyDeskGeometry({
     return null;
   })(),
   primaryIndex: Number(params.get('primaryIndex') || 0),
+  // 逐屏窗口缩放（与 areas 同序）：首帧就要有，否则宠物一开始就在副屏时会按主屏倍数显示
+  displayScales: params.get('displayScales') || null,
   // 异缩放相邻屏的竖直接缝（屏幕坐标）：首帧就要有，否则开屏第一帧窗口还会骑一次缝
   scaleSeams: params.get('scaleSeams') || null,
   workAreas: (() => {
@@ -209,6 +273,7 @@ window.__dshPetDebug = {
   menuOpen: false,
   chatOpen: false,
   bootAt: Date.now(),
+  windowScale: CONFIG.scale,
 };
 window.addEventListener('error', (event) => {
   window.__dshPetDebug.errors.push(String(event.message || event.error));

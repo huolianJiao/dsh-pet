@@ -94,6 +94,11 @@ async function boot() {
       scheduleReboot();
       return;
     }
+    // 初始位置锚在主屏角落：先把整窗缩放对齐主屏，避免缓存过期时首帧按旧倍数闪一下
+    if (DISPLAY_SCALES.length > 0 && LAST_DESK_GEOMETRY) {
+      const primaryScale = Number(DISPLAY_SCALES[PRIMARY_INDEX]);
+      if (applyWindowScale(primaryScale)) applyDeskGeometry(LAST_DESK_GEOMETRY);
+    }
     for (const s of sprites) s.dispose();
     sprites = [new PetSprite(pet)];
     window.__dshPetDebug.configOk = true;
@@ -142,8 +147,23 @@ if (window.petBridge && window.petBridge.onDisplays) {
     // 变化前的视口原点必须在 applyDeskGeometry 之前取：relayout 靠它把旧视口相对坐标还原成
     // 世界坐标，否则合盖/开盖时视口原点一平移，宠物就会被误判越界。
     const prevView = { x: VIEW.x, y: VIEW.y, w: VIEW.w, h: VIEW.h };
+    const prevScale = CONFIG.scale;
+    // 也要先记住宠物的物理中心：插拔/改缩放后按它在「新几何 + 旧缩放」里找所在屏的新缩放
+    const centers = sprites.map((s) => ({
+      x: (s.pos.x + s.halfW + VIEW.x) * prevScale,
+      y: (s.pos.y + s.halfH + VIEW.y) * prevScale,
+    }));
     if (!applyDeskGeometry(geo)) return;
-    for (const s of sprites) s.relayout(prevView);
+    let targetScale = prevScale;
+    if (centers.length > 0 && DISPLAY_SCALES.length > 0) {
+      const cx = centers[0].x / prevScale - VIEW.x;
+      const cy = centers[0].y / prevScale - VIEW.y;
+      const index = displayIndexAt(cx, cy);
+      const scale = index >= 0 ? Number(DISPLAY_SCALES[index]) : 0;
+      if (scale > 0) targetScale = scale;
+    }
+    if (applyWindowScale(targetScale)) applyDeskGeometry(geo);
+    for (const s of sprites) s.relayout(prevView, prevScale);
   });
 }
 
@@ -156,7 +176,7 @@ if (window.petBridge && window.petBridge.onDisplays) {
 // 矩形，又把翻转触发回来——一次翻转被放大成 ~17 次/秒的持续抖动。这里先比对落位，没变就跳过。
 window.addEventListener('resize', () => {
   for (const s of sprites) {
-    if (s.dragState.active || s.throwRef !== null || s.moveRef !== null) continue;
+    if (s.dragState.active || s.throwRef !== null || s.moveRef !== null || s.posFollow !== null) continue;
     s.position();
   }
 });

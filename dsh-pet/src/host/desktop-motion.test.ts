@@ -17,6 +17,7 @@ const AREA: Rect = { x: 0, y: 0, width: 1920, height: 1040 };
 const globals = globalThis as unknown as Record<string, unknown>;
 globals.PetSprite = function PetSprite() {};
 globals.S = { ...physics, pick };
+globals.CONFIG = { scale: 1 };
 globals.VIEW = { x: 0, y: 0, w: 1920, h: 1080 };
 globals.toScreen = (v: number): number => v;
 globals.window = {

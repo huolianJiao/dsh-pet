@@ -96,10 +96,12 @@ if (process.platform === 'win32') {
 // 应用模式只改数据目录、不改应用名：共用同一个 userData 时两个 Chromium 进程会抢同一份 profile 互踢。
 if (APP_MODE) app.setPath('userData', path.join(app.getPath('appData'), 'dsh-pet'));
 
-/** DPI 探测子进程模式：不建窗口，只把主屏 scaleFactor 打到 stdout 就退出（见 probePrimaryScale） */
+/** DPI 探测子进程模式：不建窗口，只把主屏与逐屏 scaleFactor 打到 stdout 就退出（见 probeScales） */
 const DPI_PROBE = process.env.DSH_PET_DPI_PROBE === '1';
 /** 探测进程的输出标记（父进程按它抓值） */
 const DPI_MARK = 'dsh-pet-primary-scale:';
+/** 逐屏缩放的输出标记：JSON 数组 [{id, scaleFactor}]，强制缩放生效后靠它恢复真实值 */
+const DPI_DISPLAYS_MARK = 'dsh-pet-display-scales:';
 // 宿主存活：宿主退出后 stdout/stderr 的读端一起消失，helper 下一次写（每秒至少一条 /state 轮询）
 // 拿到 EPIPE；未处理的流错误会成为未捕获异常，而 Electron 的默认处理器只弹框、不退出——桌宠就此
 // 卡死、进程赖着不走。两条路缺一不可：① 管道守卫，任何一次写失败都不许变成异常，断开即退（只在
@@ -117,7 +119,7 @@ function exitForDeadHost() {
   app.exit(0); // 宿主消失是"环境要求我退"，不是自身崩溃，退出码 0
 }
 
-// ① 管道守卫必须赶在任何一次写之前装上（probePrimaryScale 失败就会往 stderr 写）
+// ① 管道守卫必须赶在任何一次写之前装上（探测缩放失败就会往 stderr 写）
 for (const stream of [process.stdout, process.stderr]) {
   stream.on('error', (error) => {
     if (isBrokenPipeError(error)) exitForDeadHost();
@@ -169,8 +171,9 @@ if (process.platform === 'win32') {
 
 // 全局 DPI 线性化：所有显示器强制同一 scale factor——逐屏仿射变换会在拖过屏缝时反复翻转
 // （「分身闪烁」）。取值必须锁死 1，不能用主屏 scaleFactor（实测 forced=1.5 会让 bounds 与
-// workArea 自相矛盾）；代价是尺寸单位变成物理像素，靠探测到的 scaleFactor 乘进 CONFIG.scale 抵掉，
-// 探测失败就不启用。平台规则见 dpi-linearization.js，本文件只接线。
+// workArea 自相矛盾）；代价是尺寸单位变成物理像素，靠探测到的逐屏真实缩放决定宠物所在屏的
+// 整窗缩放（跨屏时由渲染端切换，见 sprite/window-fit.js 的 fitDisplayScale），探测失败就不启用。
+// 平台规则见 dpi-linearization.js，本文件只接线。
 
 /** DPI/指针能力：缩放探测、强制缩放开关、petScale 与光标位置。 */
 const dpi = createDpi({
@@ -180,6 +183,7 @@ const dpi = createDpi({
   linuxPointer,
   dpiProbe: DPI_PROBE,
   dpiMark: DPI_MARK,
+  dpiDisplaysMark: DPI_DISPLAYS_MARK,
   forceDsf: process.env.DSH_PET_FORCE_DSF,
 });
 
@@ -292,6 +296,12 @@ app.whenReady().then(() => {
   // 退出推迟一拍——在 ready 回调里直接 app.exit() 会赶在 stdout 落盘前拆掉进程
   if (DPI_PROBE) {
     process.stdout.write(DPI_MARK + screen.getPrimaryDisplay().scaleFactor + '\n');
+    // 逐屏缩放：目标屏可能不是主屏（主屏 100%、副屏 200% 时，宠物拖到副屏要按 2 倍放大）
+    process.stdout.write(
+      DPI_DISPLAYS_MARK +
+        JSON.stringify(screen.getAllDisplays().map((d) => ({ id: d.id, scaleFactor: d.scaleFactor }))) +
+        '\n',
+    );
     setTimeout(() => app.exit(0), 0);
     return;
   }

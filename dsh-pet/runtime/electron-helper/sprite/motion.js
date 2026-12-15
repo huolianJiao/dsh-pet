@@ -16,8 +16,6 @@ Object.assign(PetSprite.prototype, {
     const duration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 10.09;
     const travelWindow = Math.max(0.1, duration - leadSec - tailSec);
     const token = ++this.moveToken;
-    const W = VIEW.w;
-    const H = VIEW.h;
     const step = () => {
       if (this.moveToken !== token) return;
       const t = el.currentTime || 0;
@@ -28,7 +26,8 @@ Object.assign(PetSprite.prototype, {
       // 否则规划往左、驱动往右，走完再跳回原本的方向。
       else ratioX = startRatio + (targetRatio - startRatio) * ((t - leadSec) / travelWindow);
       // 移动的是窗口（宠物包围盒跟随）；本体在窗口内的偏移由 sendBounds 按钳制情况算
-      this.sendBounds(ratioX * W - this.halfW, startYRatio * H - this.halfH);
+      // 每帧现取 VIEW：跨屏换缩放后 VIEW 整体变了，按比例还原出的物理位置才对
+      this.sendBounds(ratioX * VIEW.w - this.halfW, startYRatio * VIEW.h - this.halfH);
       if (t < duration - tailSec) {
         this.moveRef = requestAnimationFrame(step);
       } else {
@@ -132,11 +131,21 @@ Object.assign(PetSprite.prototype, {
     const lockScreen = this.confineToScreen ? S.screenOfBox(this.throwSpaceOf(), px, py) : -1;
     const token = ++this.throwToken;
     let state = { x: px, y: py, vx, vy };
+    let coordScale = CONFIG.scale;
     let last = performance.now();
     let prevGrounded = false; // 落地 Q 弹：只在空中→地面转换帧触发一次
     let collided = false; // 本帧被别的宠物撞过：速度已改写，atRest 代表不了当前状态
     const step = () => {
       if (this.throwToken !== token) return;
+      // 跨屏换缩放后：状态坐标与速度按新旧缩放比换算，保持物理轨迹连续
+      if (coordScale !== CONFIG.scale) {
+        const ratio = coordScale / CONFIG.scale;
+        state.x *= ratio;
+        state.y *= ratio;
+        state.vx *= ratio;
+        state.vy *= ratio;
+        coordScale = CONFIG.scale;
+      }
       const now = performance.now();
       const dt = (now - last) / 1000;
       last = now;
@@ -228,21 +237,31 @@ Object.assign(PetSprite.prototype, {
     // 夹取后的比例才是要写进 customPos 的值：position() 会按它重算窗口位置。
     const fx = c.x / VIEW.w;
     const fy = c.y / VIEW.h;
-    const px = c.x - this.halfW;
-    const py = c.y - this.halfH;
+    let px = c.x - this.halfW;
+    let py = c.y - this.halfH;
     if (mode === 'instant' || (mode === 'line' && duration <= 0)) {
       this.sendBounds(px, py);
       this.customPos = { rx: fx, ry: fy };
       return;
     }
     const token = ++this.posFollowToken;
+    // 跨屏换缩放后，闭包里缓存的目标/起点/速度都要按新旧缩放比换算
+    let coordScale = CONFIG.scale;
     if (mode === 'line') {
       // 直线补间：在像素空间插值——按归一化比例插值会把斜线走歪（外接矩形不是正方形）
-      const fromX = this.pos.x;
-      const fromY = this.pos.y;
+      let fromX = this.pos.x;
+      let fromY = this.pos.y;
       const t0 = performance.now();
       const step = () => {
         if (this.posFollowToken !== token) return;
+        if (coordScale !== CONFIG.scale) {
+          const ratio = coordScale / CONFIG.scale;
+          px *= ratio;
+          py *= ratio;
+          fromX *= ratio;
+          fromY *= ratio;
+          coordScale = CONFIG.scale;
+        }
         const p = Math.min((performance.now() - t0) / duration, 1);
         if (p >= 1) {
           // 精确落位：终点不留残余偏差（弹簧那条靠收敛阈值收尾，这条靠 p 到 1）
@@ -262,6 +281,14 @@ Object.assign(PetSprite.prototype, {
     const vel = { vx: 0, vy: 0 };
     const step = () => {
       if (this.posFollowToken !== token) return;
+      if (coordScale !== CONFIG.scale) {
+        const ratio = coordScale / CONFIG.scale;
+        px *= ratio;
+        py *= ratio;
+        vel.vx *= ratio;
+        vel.vy *= ratio;
+        coordScale = CONFIG.scale;
+      }
       const now = performance.now();
       const dt = Math.min((now - last) / 1000, 1 / 30);
       last = now;
